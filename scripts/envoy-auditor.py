@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-envoy-auditor.py — Production readiness audit for Envoy v1.38.0 configs.
+envoy-auditor.py — Production readiness audit for Envoy v1.40 configs (checked against v1.40.2).
 
 Exit: 0 = PASS, 1 = FAIL on security/resilience checks.
 
@@ -48,17 +48,21 @@ def audit_admin(cfg):
     admin = cfg.get("admin", {})
     addr = _get(admin, "address", "socket_address", default={})
     bind = addr.get("address", "127.0.0.1")
-    if bind in ("0.0.0.0", "::", None):
+    # v1.37+: admin.allow_paths is a flat list of StringMatcher.
+    allow_paths = admin.get("allow_paths") or []
+    if bind in ("0.0.0.0", "::", None) and not allow_paths:
         results.append(AuditResult(
             "SEC-001", False, "CRITICAL",
-            f"Admin bound to {bind or 'unset'} - must bind to 127.0.0.1"
+            f"Admin bound to {bind or 'unset'} with no allow_paths - bind to 127.0.0.1"
+        ))
+    elif bind in ("0.0.0.0", "::", None):
+        results.append(AuditResult(
+            "SEC-001", True, "CRITICAL",
+            f"Admin bound to {bind}, limited by allow_paths ({len(allow_paths)} matchers)"
         ))
     else:
         results.append(AuditResult("SEC-001", True, "CRITICAL", f"Admin bound to {bind}"))
 
-    allow_paths = _get(admin, "allow_paths", "allow_paths", default=[])
-    if not allow_paths and bind not in ("127.0.0.1", "::1"):
-        results.append(AuditResult("SEC-001b", False, "HIGH", "No allow_paths set on exposed admin"))
     return results
 
 
@@ -69,19 +73,28 @@ def audit_tls(cfg):
 
     for i, l in enumerate(listeners):
         fcs = _get(l, "filter_chains", default=[])
+        port = _get(l, "address", "socket_address", "port_value")
+        if port in (443, 8443) and fcs and not any(fc.get("transport_socket") for fc in fcs):
+            results.append(AuditResult(
+                f"SEC-003[{i}]", False, "CRITICAL",
+                f"listener on port {port} has no transport_socket (plaintext on a TLS port)"
+            ))
         for j, fc in enumerate(fcs):
-            tls_ctx = _get(l, "filter_chains", j, "transport_socket", "typed_config", default={})
-            tls_params = _get(tls_ctx, "tls_params", default={})
-            min_proto = _get(tls_params, "tls_minimum_protocol_version", default="")
-
-            if min_proto:
+            tls_ctx = _get(fc, "transport_socket", "typed_config", default={})
+            common = _get(tls_ctx, "common_tls_context", default={})
+            # Default minimum is TLSv1_2 for clients and servers, so absent is fine.
+            mins = [_get(common, "tls_params", "tls_minimum_protocol_version", default="")]
+            # v1.40: per-certificate tls_params can lower the floor.
+            for cert in _get(common, "tls_certificates", default=[]) or []:
+                mins.append(_get(cert, "tls_params", "tls_minimum_protocol_version", default=""))
+            for min_proto in filter(None, mins):
                 ok = min_proto not in deprecated
                 results.append(AuditResult(
                     f"SEC-002[{i}:{j}]", ok, "CRITICAL",
                     f"tls_minimum_protocol_version={min_proto}"
                 ))
 
-            listener_ts = _get(l, "filter_chains", j, "transport_socket")
+            listener_ts = fc.get("transport_socket")
             if listener_ts:
                 at = _get(listener_ts, "typed_config", "@type", default="")
                 results.append(AuditResult(
@@ -100,11 +113,34 @@ def audit_clusters(cfg):
     for i, c in enumerate(clusters):
         name = c.get("name", f"<{i}>")
         ct_val = c.get("connect_timeout")
-        ct_fmt = ct_val if ct_val else "MISSING - defaults to 15s"
+        ct_fmt = ct_val if ct_val else "not set - defaults to 5s"
         results.append(AuditResult(
-            f"RES-001[{name}]", ct_val is not None, "HIGH",
+            f"RES-001[{name}]", ct_val is not None, "LOW",
             f"connect_timeout: {ct_fmt}"
         ))
+
+        uts = _get(c, "transport_socket", "typed_config", default={})
+        if "UpstreamTlsContext" in str(uts.get("@type", "")):
+            vc = _get(uts, "common_tls_context", "validation_context", default=None)
+            sds_vc = _get(uts, "common_tls_context", "validation_context_sds_secret_config")
+            combined = _get(uts, "common_tls_context", "combined_validation_context")
+            untrusted = _get(vc or {}, "trust_chain_verification") == "ACCEPT_UNTRUSTED"
+            ok = bool(vc or sds_vc or combined) and not untrusted
+            results.append(AuditResult(
+                f"SEC-005[{name}]", ok, "HIGH",
+                "upstream cert validation: "
+                + ("ACCEPT_UNTRUSTED" if untrusted else "configured" if ok else "MISSING")
+            ))
+            if "enforce_rsa_key_usage" in uts:
+                results.append(AuditResult(
+                    f"OPS-002[{name}]", False, "MEDIUM",
+                    "enforce_rsa_key_usage is ignored since v1.39 - remove it"
+                ))
+        if c.get("http2_protocol_options") is not None:
+            results.append(AuditResult(
+                f"OPS-002[{name}]", False, "MEDIUM",
+                "cluster http2_protocol_options is deprecated - use typed_extension_protocol_options"
+            ))
 
         hcs = c.get("health_checks", [])
         results.append(AuditResult(
@@ -136,8 +172,15 @@ def audit_access_log(cfg):
         for fc in _get(l, "filter_chains", default=[]):
             for filt in _get(fc, "filters", default=[]):
                 tc = _get(filt, "typed_config", default={})
-                if _get(tc, "access_log"):
+                for al in _get(tc, "access_log", default=[]) or []:
                     has_log = True
+                    altc = _get(al, "typed_config", default={})
+                    old = [k for k in ("format", "json_format", "typed_json_format") if k in altc]
+                    if old:
+                        results.append(AuditResult(
+                            "OPS-002[access_log]", False, "MEDIUM",
+                            f"deprecated access log field(s) {', '.join(old)} - use log_format"
+                        ))
     results.append(AuditResult(
         "OPS-001", has_log, "HIGH",
         "access_log: configured" if has_log else "access_log: MISSING"
@@ -160,7 +203,7 @@ def run_audit(cfg, selected=None):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Envoy v1.38.0 production audit")
+    parser = argparse.ArgumentParser(description="Envoy v1.40 production audit")
     parser.add_argument("--path", required=True)
     parser.add_argument("--check", help="Comma-separated check IDs (e.g. SEC-001)")
     parser.add_argument("--summary", action="store_true", help="Only show FAILs")

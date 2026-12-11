@@ -18,15 +18,15 @@ static_resources:
       filter_chains:
         - filters:
             - name: envoy.filters.network.http_connection_manager
-              typeConfig: {}     # PITFALL: deprecated field, ignored
+              typeConfig: {}     # PITFALL: unknown field, config rejected
               # PITFALL: no stat_prefix
               # PITFALL: no route_config, no rds
-              # PITFALL: missing @type in typed_config
+              # PITFALL: no typed_config at all (rejected since v1.39)
               # PITFALL: router filter not present
               http_filters:
-                - name: envboy.filters.http.router   # typo in @type
+                - name: envboy.filters.http.router   # typo in name (harmless label)
                   typed_config:
-                    "@type": type.googleapis.com/envoy.config.http.v3.Router
+                    "@type": type.googleapis.com/envoy.config.http.v3.Router   # PITFALL: invented short type URL
 
     - name: no-tls-https
       address:
@@ -37,13 +37,13 @@ static_resources:
         - filters:
             - name: envoy.filters.network.tcp_proxy
               typed_config:
-                "@type": type.googleapis.com/envoy.config.network.v3.TcpProxy
+                "@type": type.googleapis.com/envoy.extensions.filters.network.tcp_proxy.v3.TcpProxy
                 stat_prefix: plain
                 cluster: backend_api
 
   clusters:
     - name: backend_api
-      # PITFALL: no connect_timeout
+      # LOW: no connect_timeout (defaults to 5s)
       type: STRICT_DNS
       # PITFALL: no load_assignment for STRIC_DNS type
       # PITFALL: no health_checks
