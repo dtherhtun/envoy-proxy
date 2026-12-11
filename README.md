@@ -9,10 +9,10 @@ AI-engineering skill for Envoy proxy v1.40 (checked against v1.40.2): validate c
 Clone the repo and copy or symlink it into your skills path as `envoy-proxy`:
 
 ```bash
-git clone https://github.com/dtherhtun/envoy-ai-skills.git
-cp -r envoy-ai-skills /path/to/skills/envoy-proxy
+git clone https://github.com/dtherhtun/envoy-proxy.git
+cp -r envoy-proxy /path/to/skills/envoy-proxy
 # or
-ln -s "$PWD/envoy-ai-skills" /path/to/skills/envoy-proxy
+ln -s "$PWD/envoy-proxy" /path/to/skills/envoy-proxy
 ```
 
 The skill is driven by `SKILL.md`. Reference files under `references/` are loaded on demand, keeping token cost low. Scripts under `scripts/` are executable validators/auditors — run them directly or let the model invoke them.
@@ -72,7 +72,7 @@ Checks are tiered: `CRITICAL` / `HIGH` / `MEDIUM` / `LOW`.
 ## File Layout
 
 ```
-envoy-ai-skills/   (install as envoy-proxy)
+envoy-proxy/
 ├── SKILL.md                   # Skill entry point, triggers, tags
 ├── references/
 │   ├── validation-checks.md   # Structural validation rules
@@ -91,6 +91,6 @@ envoy-ai-skills/   (install as envoy-proxy)
 
 ## Repo
 
-`github.com/dtherhtun/envoy-ai-skills`
+`github.com/dtherhtun/envoy-proxy`
 
 Target Envoy version: `v1.40.x` (checked against `v1.40.2`)
