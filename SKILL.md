@@ -63,6 +63,7 @@ connect_timeout, health_checks, circuit_breakers, outlier_detection, retry polic
 Run `scripts/envoy-auditor.py --path <file>`.
 
 See `references/validation-checks.md`, `references/audit-checks.md`, `references/config-patterns.md`.
+For filter `@type` URLs, read `references/filter-catalog.md`. For stats, access logs and tracing, read `references/observability.md`.
 For anything that changed between versions, read `references/version-policy.md` first.
 
 ## Critical Pitfalls (hard-won)
